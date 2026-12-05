@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Radar de aviones</title>
+<meta name="theme-color" content="#0d1420">
+<meta name="description" content="Aviones en el aire en tiempo real (ADS-B)">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icono.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icono-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  :root { --fondo:#0d1420; --panel:#141d2b; --borde:#26344a; --texto:#e6edf6; --suave:#8fa1b8; --acento:#4cc3ff; --aviso:#ffb347; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--fondo); color:var(--texto); font:14px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow:hidden; }
+  #mapa { position:absolute; inset:0; background:#0b111b; }
+  #lienzo { position:absolute; inset:0; z-index:450; pointer-events:none; }
+  .leaflet-container { background:#0b111b; }
+  .barra { position:absolute; z-index:1000; top:calc(10px + env(safe-area-inset-top)); left:10px; right:10px; display:flex; gap:8px; align-items:flex-start; pointer-events:none; }
+  .caja { background:rgba(20,29,43,.92); border:1px solid var(--borde); border-radius:12px; backdrop-filter:blur(6px); box-shadow:0 4px 18px rgba(0,0,0,.35); pointer-events:auto; }
+  #titulo { padding:8px 12px; display:flex; flex-direction:column; min-width:0; }
+  #titulo b { font-size:15px; letter-spacing:.2px; }
+  #estado { color:var(--suave); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #estado.error { color:var(--aviso); }
+  .botones { margin-left:auto; display:flex; flex-direction:column; gap:8px; }
+  .boton { width:42px; height:42px; display:grid; place-items:center; font-size:19px; cursor:pointer; color:var(--texto); user-select:none; }
+  .boton.activo { border-color:var(--acento); box-shadow:0 0 0 1px var(--acento) inset; }
+  #aviso-zoom { position:absolute; z-index:790; top:calc(70px + env(safe-area-inset-top)); left:50%; transform:translateX(-50%); padding:6px 12px; font-size:12px; color:var(--aviso); display:none; }
+  #leyenda { position:absolute; z-index:790; left:10px; bottom:calc(22px + env(safe-area-inset-bottom)); padding:6px 10px 5px; font-size:11px; color:var(--suave); }
+  #leyenda .grad { width:190px; height:8px; border-radius:4px; margin:3px 0 2px; }
+  #leyenda .marcas { display:flex; justify-content:space-between; width:190px; }
+  .menu { position:absolute; z-index:1050; right:62px; top:calc(10px + env(safe-area-inset-top)); padding:10px 12px; display:none; min-width:220px; }
+  .menu h4 { margin:0 0 6px; font-size:13px; }
+  .menu label { display:flex; gap:8px; align-items:center; padding:4px 0; cursor:pointer; }
+  .menu select { background:var(--fondo); color:var(--texto); border:1px solid var(--borde); border-radius:6px; padding:3px 6px; }
+  .menu .nota { color:var(--suave); font-size:11px; margin-top:6px; }
+  /* ficha */
+  #ficha { position:absolute; z-index:1100; top:calc(10px + env(safe-area-inset-top)); bottom:calc(10px + env(safe-area-inset-bottom)); left:10px; width:340px; display:none; flex-direction:column; overflow:hidden; }
+  #ficha.abierta { display:flex; }
+  .f-cab { padding:10px 12px 8px; display:flex; align-items:flex-start; gap:8px; border-bottom:1px solid var(--borde); cursor:pointer; }
+  .f-cab .indic { font-size:20px; font-weight:700; letter-spacing:.5px; }
+  .f-cab .linea { color:var(--suave); font-size:12px; }
+  .f-cerrar { margin-left:auto; font-size:22px; line-height:1; color:var(--suave); cursor:pointer; padding:0 4px; }
+  .f-cuerpo { overflow:auto; padding:0 0 10px; }
+  .foto { position:relative; background:#0b111b; aspect-ratio:16/9; display:grid; place-items:center; color:var(--suave); font-size:12px; overflow:hidden; }
+  .foto img { width:100%; height:100%; object-fit:cover; display:block; }
+  .foto a.credito { position:absolute; right:0; bottom:0; background:rgba(0,0,0,.6); color:#ddd; font-size:10.5px; padding:2px 6px; text-decoration:none; border-top-left-radius:6px; }
+  .ruta { padding:10px 12px; display:grid; grid-template-columns:1fr auto 1fr; gap:6px; align-items:center; border-bottom:1px solid var(--borde); }
+  .ruta .ap { min-width:0; }
+  .ruta .ap b { font-size:22px; display:block; }
+  .ruta .ap span { color:var(--suave); font-size:11.5px; display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .ruta .ap.dst { text-align:right; }
+  .ruta .flecha { color:var(--acento); font-size:18px; }
+  .progreso { grid-column:1/-1; height:4px; background:var(--borde); border-radius:2px; overflow:hidden; }
+  .progreso i { display:block; height:100%; background:var(--acento); }
+  .datos { display:grid; grid-template-columns:1fr 1fr; gap:1px; background:var(--borde); border-bottom:1px solid var(--borde); }
+  .datos div { background:var(--panel); padding:7px 12px; }
+  .datos small { color:var(--suave); display:block; font-size:11px; }
+  .datos b { font-weight:600; }
+  .acciones { display:flex; gap:8px; padding:10px 12px 0; flex-wrap:wrap; }
+  .acciones button { flex:1; background:var(--fondo); color:var(--texto); border:1px solid var(--borde); border-radius:8px; padding:8px; cursor:pointer; font:inherit; }
+  .acciones button.activo { border-color:var(--acento); color:var(--acento); }
+  .nota-f { color:var(--suave); font-size:11px; padding:8px 12px 0; }
+  #toast { position:absolute; z-index:1200; left:50%; bottom:calc(70px + env(safe-area-inset-bottom)); transform:translateX(-50%); padding:9px 14px; display:none; max-width:92vw; border-color:var(--aviso); }
+  .ap-tip { background:var(--panel); color:var(--texto); border:1px solid var(--borde); border-radius:6px; font-size:12px; box-shadow:none; }
+  .ap-tip::before { display:none; }
+  .leaflet-control-attribution { background:rgba(13,20,32,.75) !important; color:#8fa1b8 !important; font-size:10px; }
+  .leaflet-control-attribution a { color:#9fc7e8 !important; }
+  .leaflet-control-zoom { display:none; }
+  @media (max-width:640px) {
+    #ficha { top:auto; left:0; right:0; bottom:0; width:auto; max-height:72vh; border-radius:14px 14px 0 0; padding-bottom:env(safe-area-inset-bottom); }
+    #ficha.mini .f-cuerpo { display:none; }
+    .foto { aspect-ratio:auto; height:150px; }
+    #leyenda .grad, #leyenda .marcas { width:150px; }
+    body.con-ficha #leyenda { display:none; }
+  }
+</style>
+</head>
+<body>
+<div id="mapa"></div>
+<canvas id="lienzo"></canvas>
+
+<div class="barra">
+  <div id="titulo" class="caja"><b>✈ Radar de aviones</b><span id="estado">Cargando…</span></div>
+  <div class="botones">
+    <div class="caja boton" id="b-capas" title="Mapa base">🗺️</div>
+    <div class="caja boton" id="b-yo" title="Mi ubicación">📍</div>
+    <div class="caja boton" id="b-avisos" title="Avisos de aviones cerca">🔔</div>
+    <div class="caja boton" id="b-aero" title="Aeropuertos">🛬</div>
+  </div>
+</div>
+<div id="aviso-zoom" class="caja"></div>
+
+<div id="m-capas" class="caja menu">
+  <h4>Mapa base</h4>
+  <label><input type="radio" name="base" value="oscuro"> Oscuro</label>
+  <label><input type="radio" name="base" value="claro"> Claro</label>
+  <label><input type="radio" name="base" value="callejero"> Callejero (OpenStreetMap)</label>
+  <label><input type="radio" name="base" value="satelite"> Satélite</label>
+  <h4 style="margin-top:8px">Mostrar</h4>
+  <label><input type="checkbox" id="c-suelo"> Aviones en tierra</label>
+  <label><input type="checkbox" id="c-etiq"> Indicativo junto al avión</label>
+</div>
+
+<div id="m-avisos" class="caja menu">
+  <h4>Avisar cuando pase un avión cerca de mí</h4>
+  <label><input type="checkbox" id="a-on"> Activar avisos</label>
+  <label>Distancia <select id="a-radio"><option value="2">2 km</option><option value="5">5 km</option><option value="10">10 km</option><option value="20">20 km</option></select></label>
+  <label>Altitud <select id="a-alt"><option value="99999">cualquiera</option><option value="15000">menos de 15.000 ft (4.600 m)</option><option value="8000">menos de 8.000 ft (2.400 m)</option><option value="4000">menos de 4.000 ft (1.200 m)</option></select></label>
+  <div class="nota">Funciona con la app abierta. En iPhone, las notificaciones solo llegan si la añades a la pantalla de inicio.</div>
+</div>
+
+<div id="ficha" class="caja">
+  <div class="f-cab" id="f-cab">
+    <div style="min-width:0"><div class="indic" id="f-indic">—</div><div class="linea" id="f-linea"></div></div>
+    <div class="f-cerrar" id="f-cerrar" title="Cerrar">×</div>
+  </div>
+  <div class="f-cuerpo">
+    <div class="foto" id="f-foto">Sin foto</div>
+    <div class="ruta" id="f-ruta" style="display:none"></div>
+    <div class="datos" id="f-datos"></div>
+    <div class="acciones">
+      <button id="f-seguir">🎯 Seguir</button>
+      <button id="f-recorrido">〰 Recorrido completo</button>
+    </div>
+    <div class="nota-f" id="f-nota"></div>
+  </div>
+</div>
+
+<div id="leyenda" class="caja">Altitud
+  <div class="grad" id="grad"></div>
+  <div class="marcas"><span>0</span><span>10.000</span><span>20.000</span><span>30.000</span><span>40.000 ft</span></div>
+</div>
+<div id="toast" class="caja"></div>
+
+<script>
+"use strict";
+// ======================= configuración =======================
+const PROXY = "https://radar-aviones-proxy.riosyembalses.workers.dev";
+const REFRESCO = 12000;          // ms entre actualizaciones con la pestaña visible
+const R_MAX = 250;               // radio máximo por petición (millas náuticas)
+const NM = 1852;
+const $ = id => document.getElementById(id);
+const BASES_N = ["oscuro", "claro", "callejero", "satelite"];
+const pref = JSON.parse(localStorage.getItem("radar-pref") || "{}");
+const guardaPref = () => localStorage.setItem("radar-pref", JSON.stringify(pref));
+if (!pref.base || !BASES_N.includes(pref.base)) pref.base = "oscuro"; pref.suelo ??= false; pref.etiq ??= true; pref.aero ??= true;
+pref.avisos ??= { on:false, radio:5, alt:99999 };
+
+// ======================= mapa =======================
+const mapa = L.map("mapa", { zoomControl:false, worldCopyJump:true, minZoom:3, maxZoom:15 })
+  .setView(pref.vista ? pref.vista.c : [40.2, -3.7], pref.vista ? pref.vista.z : 6);
+const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services/";
+const BASES = {
+  oscuro: L.layerGroup([L.tileLayer(ESRI + "Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}", { maxZoom:16, attribution:"Mapa © Esri, HERE, Garmin, © OpenStreetMap" }),
+    L.tileLayer(ESRI + "Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}", { maxZoom:16, opacity:0.8 })]),
+  claro: L.layerGroup([L.tileLayer(ESRI + "Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}", { maxZoom:16, attribution:"Mapa © Esri, HERE, Garmin, © OpenStreetMap" }),
+    L.tileLayer(ESRI + "Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}", { maxZoom:16 })]),
+  callejero: L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom:19, attribution:"© OpenStreetMap" }),
+  satelite: L.tileLayer(ESRI + "World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom:18, attribution:"Imágenes © Esri, Maxar, Earthstar Geographics" }),
+};
+let baseActual = null;
+function ponBase(n) { if (baseActual) mapa.removeLayer(baseActual); baseActual = BASES[n].addTo(mapa); pref.base = n; guardaPref(); dibujar(); }
+mapa.attributionControl.addAttribution('Datos: <a href="https://adsb.lol" target="_blank">adsb.lol</a> (ODbL) · rutas <a href="https://www.adsbdb.com" target="_blank">adsbdb</a>');
+
+// ======================= colores por altitud =======================
+const PARADAS = [[0,"#ffd23f"],[3000,"#ffa62b"],[8000,"#9be564"],[15000,"#3ddbd9"],[25000,"#4c9bff"],[33000,"#7b6cff"],[41000,"#d16bff"]];
+function mezcla(a, b, t) { const p = s => [1,3,5].map(i => parseInt(s.slice(i, i+2), 16)); const x = p(a), y = p(b);
+  return "rgb(" + x.map((v, i) => Math.round(v + (y[i]-v)*t)).join(",") + ")"; }
+function colorAlt(ft, suelo) {
+  if (suelo) return "#7d8796"; if (ft == null) return "#c9d3df";
+  for (let i = 1; i < PARADAS.length; i++) if (ft <= PARADAS[i][0]) return mezcla(PARADAS[i-1][1], PARADAS[i][1], (ft - PARADAS[i-1][0]) / (PARADAS[i][0] - PARADAS[i-1][0]));
+  return PARADAS[PARADAS.length-1][1];
+}
+$("grad").style.background = "linear-gradient(90deg," + [0,5000,10000,15000,20000,25000,30000,35000,40000].map(a => colorAlt(a)).join(",") + ")";
+
+// ======================= estado de los aviones =======================
+// cada avión: datos del último dato + instante de la posición (tPos, ms) + corrección para suavizar saltos
+const aviones = new Map();
+let seleccion = null, seguir = false, ultimaZona = null, ultimaOk = 0, fuente = "", errores = 0, cargando = false;
+const rastros = new Map();       // hex -> [[lat, lon, alt, t]] acumulado mientras la app está abierta
+const recorridos = new Map();    // hex -> recorrido completo (OpenSky)
+
+function mover(lat, lon, rumbo, metros) { // desplaza sobre la esfera
+  const R = 6371008.8, d = metros / R, th = rumbo * Math.PI / 180, f1 = lat * Math.PI / 180, l1 = lon * Math.PI / 180;
+  const f2 = Math.asin(Math.sin(f1)*Math.cos(d) + Math.cos(f1)*Math.sin(d)*Math.cos(th));
+  const l2 = l1 + Math.atan2(Math.sin(th)*Math.sin(d)*Math.cos(f1), Math.cos(d) - Math.sin(f1)*Math.sin(f2));
+  return [f2 * 180 / Math.PI, ((l2 * 180 / Math.PI) + 540) % 360 - 180];
+}
+function distM(a, b, c, d) { const R = 6371008.8, r = Math.PI/180, x = Math.sin((c-a)*r/2), y = Math.sin((d-b)*r/2);
+  return 2 * R * Math.asin(Math.sqrt(x*x + Math.cos(a*r)*Math.cos(c*r)*y*y)); }
+// posición estimada ahora (navegación a estima con velocidad y rumbo, máx. 60 s)
+function posAhora(a, t = Date.now()) {
+  let lat = a.lat, lon = a.lon;
+  if (!a.suelo && a.gs > 30 && a.trk != null) { const dt = Math.min(60, Math.max(0, (t - a.tPos) / 1000)); [lat, lon] = mover(lat, lon, a.trk, a.gs * NM / 3600 * dt); }
+  const k = a.corrT ? Math.max(0, 1 - (t - a.corrT) / 1500) : 0;
+  if (k > 0) { lat += a.corrLat * k; lon += a.corrLon * k; }
+  return [lat, lon];
+}
+
+function recibir(d) {
+  const t0 = Date.now(), vistos = new Set();
+  for (const n of d.ac) {
+    if (!n.h) continue;
+    vistos.add(n.h);
+    const viejo = aviones.get(n.h);
+    n.tPos = t0 - Math.min(60, n.edad || 0) * 1000;
+    n.visto = t0;
+    if (viejo) { const [la, lo] = posAhora(viejo, t0); const [nl, nn] = posAhora({ ...n, corrT:0 }, t0);
+      if (distM(la, lo, nl, nn) < 20000) { n.corrLat = la - nl; n.corrLon = lo - nn; n.corrT = t0; } }
+    aviones.set(n.h, n);
+    const r = rastros.get(n.h) || []; const u = r[r.length - 1];
+    if (!u || u[0] !== n.lat || u[1] !== n.lon) { r.push([n.lat, n.lon, n.alt, n.tPos]); if (r.length > 400) r.shift(); rastros.set(n.h, r); }
+  }
+  // quita los que ya no aparecen en la zona pedida (o que llevan más de 60 s sin dato)
+  for (const [h, a] of aviones) {
+    const dentro = ultimaZona && distM(ultimaZona.lat, ultimaZona.lon, a.lat, a.lon) < ultimaZona.r * NM * 0.98;
+    if ((!vistos.has(h) && dentro) || t0 - a.visto > 60000) if (h !== seleccion || t0 - a.visto > 120000) aviones.delete(h);
+  }
+  if (seleccion && aviones.has(seleccion)) pintaFicha();
+  comprobarAvisos();
+}
+
+// ======================= descarga =======================
+function zonaVisible() {
+  const c = mapa.getCenter(), b = mapa.getBounds();
+  const r = Math.max(distM(c.lat, c.lng, b.getNorth(), b.getEast()), distM(c.lat, c.lng, b.getSouth(), b.getWest())) / NM;
+  return { lat:c.lat, lon:((c.lng + 540) % 360) - 180, r:Math.min(R_MAX, Math.max(15, Math.ceil(r))), recortada:r > R_MAX };
+}
+async function pedirZona(z) {
+  const res = await fetch(`${PROXY}/area?lat=${z.lat.toFixed(3)}&lon=${z.lon.toFixed(3)}&r=${z.r}`, { signal:AbortSignal.timeout(15000) });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok || !j.ac) throw new Error(j.error || ("HTTP " + res.status));
+  return j;
+}
+let temporizador = null;
+async function actualizar() {
+  clearTimeout(temporizador);
+  if (document.hidden) return;
+  if (cargando) { temporizador = setTimeout(actualizar, 1000); return; }
+  cargando = true;
+  const z = zonaVisible();
+  $("aviso-zoom").style.display = z.recortada ? "block" : "none";
+  $("aviso-zoom").textContent = `Vista muy amplia: se muestran los aviones a menos de ${Math.round(R_MAX * 1.852)} km del centro`;
+  try {
+    const d = await pedirZona(z);
+    ultimaZona = { lat:d.centro[0], lon:d.centro[1], r:d.r }; fuente = d.fuente; ultimaOk = Date.now(); errores = 0;
+    recibir(d);
+    temporizador = setTimeout(actualizar, REFRESCO);
+  } catch (e) {
+    errores++; ultimaError = e.message;
+    temporizador = setTimeout(actualizar, Math.min(REFRESCO, 2500 * errores)); // reintento rápido; el proxy sin clave falla a ratos
+  } finally { cargando = false; pintaEstado(); }
+}
+let ultimaError = "";
+function pintaEstado() {
+  const n = [...aviones.values()].filter(a => pref.suelo || !a.suelo).length;
+  const hace = ultimaOk ? Math.round((Date.now() - ultimaOk) / 1000) : null;
+  const e = $("estado");
+  if (!ultimaOk && errores) { e.textContent = `Sin datos todavía · reintentando (${ultimaError})`; e.className = "error"; return; }
+  e.className = errores >= 3 || hace > 45 ? "error" : "";
+  e.textContent = `${n.toLocaleString("es")} aviones · ${fuente} · ` + (hace == null ? "…" : hace < 3 ? "ahora" : `hace ${hace} s`) + (errores ? " · reintentando" : "");
+}
+setInterval(pintaEstado, 1000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) actualizar(); });
+// al mover el mapa: solo se pide de nuevo si la vista se sale de la zona ya cargada
+let tMov = null;
+mapa.on("moveend", () => {
+  pref.vista = { c:[mapa.getCenter().lat, mapa.getCenter().lng], z:mapa.getZoom() }; guardaPref();
+  clearTimeout(tMov);
+  tMov = setTimeout(() => {
+    const z = zonaVisible();
+    if (!ultimaZona || distM(ultimaZona.lat, ultimaZona.lon, z.lat, z.lon) / NM + z.r > ultimaZona.r + 5) actualizar();
+  }, 500);
+  pintaAeropuertos();
+});
+
+// ======================= dibujo en canvas =======================
+const lienzo = $("lienzo"), ctx = lienzo.getContext("2d");
+let dpr = 1;
+function ajustaLienzo() { dpr = window.devicePixelRatio || 1; const s = mapa.getSize();
+  lienzo.width = s.x * dpr; lienzo.height = s.y * dpr; lienzo.style.width = s.x + "px"; lienzo.style.height = s.y + "px"; dibujar(); }
+mapa.on("resize", ajustaLienzo);
+// silueta de avión (morro hacia arriba), unidades -10..10
+const SILUETA = new Path2D("M0,-10 C1.2,-10 1.5,-8 1.5,-6.5 L1.5,-2.2 L9.5,2.6 L9.5,4.4 L1.5,2 L1.3,6.5 L4,8.6 L4,10 L0,9 L-4,10 L-4,8.6 L-1.3,6.5 L-1.5,2 L-9.5,4.4 L-9.5,2.6 L-1.5,-2.2 L-1.5,-6.5 C-1.5,-8 -1.2,-10 0,-10 Z");
+const HELI = new Path2D("M-1.8,-6 L1.8,-6 L1.8,3 L0.6,3 L0.6,9 L-0.6,9 L-0.6,3 L-1.8,3 Z M-10,-1.2 L10,-1.2 L10,1.2 L-10,1.2 Z M-1.2,-10 L1.2,-10 L1.2,10 L-1.2,10 Z");
+let ocultoZoom = false;
+mapa.on("zoomstart", () => { ocultoZoom = true; ctx.clearRect(0, 0, lienzo.width, lienzo.height); });
+mapa.on("zoomend", () => { ocultoZoom = false; dibujar(); });
+mapa.on("move", () => dibujar());
+
+function dibujaLinea(puntos, ancho, alfa, discontinua) {
+  if (puntos.length < 2) return;
+  ctx.lineWidth = ancho; ctx.globalAlpha = alfa; ctx.setLineDash(discontinua ? [4, 4] : []); ctx.lineCap = "round";
+  let prev = null;
+  for (const p of puntos) {
+    const q = mapa.latLngToContainerPoint([p[0], p[1]]);
+    if (prev) { ctx.strokeStyle = colorAlt(p[2], p[2] === 0); ctx.beginPath(); ctx.moveTo(prev.x, prev.y); ctx.lineTo(q.x, q.y); ctx.stroke(); }
+    prev = q;
+  }
+  ctx.globalAlpha = 1; ctx.setLineDash([]);
+}
+function dibujar() {
+  if (ocultoZoom) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const s = mapa.getSize(); ctx.clearRect(0, 0, s.x, s.y);
+  const t = Date.now(), z = mapa.getZoom();
+  const esc = z <= 5 ? 0.85 : z <= 7 ? 1 : z <= 9 ? 1.15 : 1.3;
+  // rastro del seleccionado: recorrido completo (si se pidió) + lo acumulado + hasta la posición actual
+  if (seleccion) {
+    const a = aviones.get(seleccion);
+    const rc = recorridos.get(seleccion); if (rc) dibujaLinea(rc, 2.5, 0.85, false);
+    const r = (rastros.get(seleccion) || []).slice();
+    if (a) { const [la, lo] = posAhora(a, t); r.push([la, lo, a.alt]); }
+    dibujaLinea(r, 3, 1, false);
+  }
+  if (avisoYo && pref.avisos.on) { // círculo de aviso alrededor del usuario
+    const c = mapa.latLngToContainerPoint([avisoYo.lat, avisoYo.lon]);
+    const borde = mapa.latLngToContainerPoint(mover(avisoYo.lat, avisoYo.lon, 90, pref.avisos.radio * 1000));
+    ctx.beginPath(); ctx.arc(c.x, c.y, Math.abs(borde.x - c.x), 0, 7); ctx.strokeStyle = "rgba(255,179,71,.7)"; ctx.setLineDash([6, 5]); ctx.lineWidth = 1.5; ctx.stroke(); ctx.setLineDash([]);
+  }
+  const lista = [];
+  for (const a of aviones.values()) {
+    if (a.suelo && !pref.suelo && a.h !== seleccion) continue;
+    const [la, lo] = posAhora(a, t);
+    let p = mapa.latLngToContainerPoint([la, lo]);
+    if (p.x < -30 || p.y < -30 || p.x > s.x + 30 || p.y > s.y + 30) { a._px = null; continue; }
+    a._px = p; lista.push(a);
+  }
+  lista.sort((x, y) => (x.alt ?? 0) - (y.alt ?? 0));
+  if (seleccion) { const i = lista.findIndex(a => a.h === seleccion); if (i >= 0) lista.push(lista.splice(i, 1)[0]); }
+  ctx.font = "600 11px system-ui, sans-serif"; ctx.textBaseline = "middle";
+  for (const a of lista) {
+    const p = a._px, sel = a.h === seleccion, k = (sel ? 1.45 : 1) * esc * (a.suelo ? 0.75 : 1);
+    ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(((a.trk ?? 0) * Math.PI) / 180); ctx.scale(k, k);
+    if (sel) { ctx.shadowColor = "#fff"; ctx.shadowBlur = 10; }
+    ctx.fillStyle = a.emerg || ["7500", "7600", "7700"].includes(a.sq) ? "#ff4d4d" : colorAlt(a.alt, a.suelo);
+    ctx.strokeStyle = "rgba(5,10,18,.85)"; ctx.lineWidth = 1.6 / k * esc;
+    const forma = a.cat === "A7" ? HELI : SILUETA;
+    ctx.stroke(forma); ctx.fill(forma);
+    ctx.restore();
+    if ((pref.etiq && z >= 8 && a.f) || sel) {
+      const txt = a.f || a.r || a.h; ctx.lineWidth = 3; ctx.strokeStyle = "rgba(5,10,18,.9)"; ctx.fillStyle = sel ? "#fff" : "#d7e3f1";
+      ctx.strokeText(txt, p.x + 13 * esc, p.y + 1); ctx.fillText(txt, p.x + 13 * esc, p.y + 1);
+    }
+  }
+  if (seleccion && seguir) { const a = aviones.get(seleccion); if (a && a._px) { const c = mapa.getSize().divideBy(2);
+    if (Math.abs(a._px.x - c.x) > 2 || Math.abs(a._px.y - c.y) > 2) mapa.panTo(posAhora(a, t), { animate:false }); } }
+}
+setInterval(() => { if (!document.hidden) dibujar(); }, 200);
+
+// ======================= selección y ficha =======================
+mapa.on("click", e => {
+  let mejor = null, dmin = 18;
+  for (const a of aviones.values()) { if (!a._px) continue; const d = Math.hypot(a._px.x - e.containerPoint.x, a._px.y - e.containerPoint.y); if (d < dmin) { dmin = d; mejor = a; } }
+  if (mejor) seleccionar(mejor.h); else if (seleccion) cerrarFicha();
+});
+const cacheRuta = Object.assign(new Map(), { tipo:"r" }), cacheAvion = Object.assign(new Map(), { tipo:"a" }), cacheFoto = Object.assign(new Map(), { tipo:"f" });
+// cache: clave -> promesa; listo: clave -> valor ya recibido (para pintar sin esperar)
+const listo = new Map();
+async function jsonCache(cache, clave, url, transf) {
+  if (cache.has(clave)) return cache.get(clave);
+  const pr = fetch(url, { signal:AbortSignal.timeout(10000) }).then(r => r.ok ? r.json() : null).then(j => j ? transf(j) : null).catch(() => null)
+    .then(v => { listo.set(cache.tipo + clave, v); return v; });
+  cache.set(clave, pr); return pr;
+}
+const rutaDe = f => jsonCache(cacheRuta, f, `https://api.adsbdb.com/v0/callsign/${encodeURIComponent(f)}`, j => j.response && j.response.flightroute || null);
+const avionDe = h => jsonCache(cacheAvion, h, `https://api.adsbdb.com/v0/aircraft/${h}`, j => j.response && j.response.aircraft || null);
+const fotoDe = h => jsonCache(cacheFoto, h, `${PROXY}/foto?hex=${h}`, j => j.photos && j.photos[0] || null);
+
+function seleccionar(h) {
+  seleccion = h; seguir = false; $("f-seguir").classList.remove("activo");
+  $("ficha").classList.add("abierta"); $("ficha").classList.remove("mini"); document.body.classList.add("con-ficha");
+  $("f-nota").textContent = ""; $("f-recorrido").disabled = false; $("f-recorrido").classList.toggle("activo", recorridos.has(h));
+  const a = aviones.get(h); $("f-foto").innerHTML = "Buscando foto…"; $("f-ruta").style.display = "none";
+  pintaFicha();
+  fotoDe(h).then(f => { if (seleccion !== h) return;
+    $("f-foto").innerHTML = f ? `<img src="${f.thumbnail_large ? f.thumbnail_large.src : f.thumbnail.src}" alt="Foto del avión"><a class="credito" href="${f.link}" target="_blank" rel="noopener">© ${esc(f.photographer)} · planespotters.net</a>` : "Sin foto disponible"; });
+  avionDe(h).then(() => seleccion === h && pintaFicha());
+  if (a && a.f) rutaDe(a.f).then(() => seleccion === h && pintaFicha());
+  dibujar();
+}
+function cerrarFicha() { seleccion = null; seguir = false; $("ficha").classList.remove("abierta"); document.body.classList.remove("con-ficha"); dibujar(); }
+$("f-cerrar").onclick = e => { e.stopPropagation(); cerrarFicha(); };
+$("f-cab").onclick = () => { if (matchMedia("(max-width:640px)").matches) $("ficha").classList.toggle("mini"); };
+$("f-seguir").onclick = () => { seguir = !seguir; $("f-seguir").classList.toggle("activo", seguir); if (seguir) { const a = aviones.get(seleccion); if (a) mapa.panTo(posAhora(a)); } };
+$("f-recorrido").onclick = async () => {
+  const h = seleccion; if (!h) return;
+  if (recorridos.has(h)) { recorridos.delete(h); $("f-recorrido").classList.remove("activo"); dibujar(); return; }
+  $("f-nota").textContent = "Pidiendo el recorrido del vuelo…";
+  try {
+    const r = await fetch(`${PROXY}/track?icao24=${h}`, { signal:AbortSignal.timeout(15000) }); const j = await r.json();
+    if (!r.ok || !j.ruta || !j.ruta.length) throw new Error(j.error || "sin datos");
+    recorridos.set(h, j.ruta); $("f-recorrido").classList.add("activo");
+    $("f-nota").textContent = `Recorrido desde las ${new Date(j.inicio * 1000).toLocaleTimeString("es", { hour:"2-digit", minute:"2-digit" })} (OpenSky).`;
+    dibujar();
+  } catch (e) { $("f-nota").textContent = "El recorrido completo no está disponible ahora (" + e.message + "). Se dibuja el rastro desde que abriste la app."; }
+};
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
+const fmt = (n, d = 0) => n == null ? "—" : Number(n).toLocaleString("es", { maximumFractionDigits:d, minimumFractionDigits:d });
+const RUMBOS = ["N","NE","E","SE","S","SO","O","NO"];
+function pintaFicha() {
+  const a = aviones.get(seleccion); if (!a) { $("f-linea").textContent = "Sin señal reciente"; return; }
+  const rt = listo.get("r" + a.f) || null, av = listo.get("a" + a.h) || null;
+  $("f-indic").textContent = a.f || a.r || a.h.toUpperCase();
+  const tipo = (av && (av.manufacturer ? av.manufacturer + " " : "") + (av.type || "")) || a.d || a.t || "";
+  $("f-linea").textContent = [rt && rt.airline && rt.airline.name, tipo].filter(Boolean).join(" · ") || "Avión " + a.h.toUpperCase();
+  if (rt && rt.origin && rt.destination) {
+    const [la, lo] = posAhora(a), o = rt.origin, d = rt.destination;
+    const hecho = distM(o.latitude, o.longitude, la, lo), falta = distM(la, lo, d.latitude, d.longitude);
+    const pc = Math.max(0, Math.min(100, hecho / (hecho + falta) * 100));
+    $("f-ruta").style.display = "grid";
+    $("f-ruta").innerHTML = `<div class="ap"><b>${esc(o.iata_code || o.icao_code)}</b><span>${esc(o.municipality || o.name)}</span></div><div class="flecha">✈</div>
+      <div class="ap dst"><b>${esc(d.iata_code || d.icao_code)}</b><span>${esc(d.municipality || d.name)}</span></div>
+      <div class="progreso"><i style="width:${pc.toFixed(1)}%"></i></div>`;
+  }
+  const m = a.alt != null ? a.alt * 0.3048 : null;
+  const celdas = [
+    ["Altitud", a.suelo ? "En tierra" : a.alt == null ? "—" : `${fmt(a.alt)} ft · ${fmt(m)} m`],
+    ["Velocidad", a.gs == null ? "—" : `${fmt(a.gs)} kt · ${fmt(a.gs * 1.852)} km/h`],
+    ["Vel. vertical", a.vr == null ? "—" : (a.vr > 100 ? "↗ " : a.vr < -100 ? "↘ " : "→ ") + fmt(a.vr) + " ft/min"],
+    ["Rumbo", a.trk == null ? "—" : `${fmt(a.trk)}° ${RUMBOS[Math.round(a.trk / 45) % 8]}`],
+    ["Matrícula", a.r || (av && av.registration) || "—"],
+    ["Modelo", a.t || (av && av.icao_type) || "—"],
+    ["Squawk", a.sq ? a.sq + (["7500","7600","7700"].includes(a.sq) ? " ⚠️" : "") : "—"],
+    ["Código ICAO", a.h.toUpperCase()],
+  ];
+  if (av && av.registered_owner) celdas.push(["Propietario", av.registered_owner], ["País de registro", av.registered_owner_country_name || "—"]);
+  $("f-datos").innerHTML = celdas.map(([k, v]) => `<div><small>${k}</small><b>${esc(v)}</b></div>`).join("");
+}
+
+// ======================= aeropuertos =======================
+let aeropuertos = [];
+const capaAero = L.layerGroup().addTo(mapa), rendAero = L.canvas({ padding:0.3 });
+fetch("aeropuertos.json").then(r => r.json()).then(j => { aeropuertos = j; pintaAeropuertos(); });
+function pintaAeropuertos() {
+  capaAero.clearLayers(); if (!pref.aero) return;
+  const z = mapa.getZoom(), b = mapa.getBounds().pad(0.1);
+  if (z < 5) return;
+  for (const [icao, iata, nombre, mun, la, lo, tipo] of aeropuertos) {
+    if (tipo === 2 && z < 7) continue;
+    if (!b.contains([la, lo])) continue;
+    L.circleMarker([la, lo], { renderer:rendAero, radius:tipo === 1 ? 4.5 : 3.2, color:"#e6edf6", weight:1.2, fillColor:"#141d2b", fillOpacity:1, bubblingMouseEvents:false })
+      .bindTooltip(`<b>${esc(iata)}</b> · ${esc(icao)}<br>${esc(nombre)}${mun ? "<br><span style='color:#8fa1b8'>" + esc(mun) + "</span>" : ""}`, { className:"ap-tip", direction:"top", offset:[0, -4] })
+      .addTo(capaAero);
+  }
+}
+
+// ======================= menús =======================
+function menu(id, boton) {
+  const m = $(id), abierto = m.style.display === "block";
+  document.querySelectorAll(".menu").forEach(x => x.style.display = "none");
+  m.style.display = abierto ? "none" : "block";
+  m.style.top = (boton.getBoundingClientRect().top) + "px";
+}
+$("b-capas").onclick = () => menu("m-capas", $("b-capas"));
+$("b-avisos").onclick = () => menu("m-avisos", $("b-avisos"));
+mapa.on("click", () => document.querySelectorAll(".menu").forEach(x => x.style.display = "none"));
+document.querySelectorAll('input[name=base]').forEach(r => { r.checked = r.value === pref.base; r.onchange = () => ponBase(r.value); });
+$("c-suelo").checked = pref.suelo; $("c-suelo").onchange = e => { pref.suelo = e.target.checked; guardaPref(); dibujar(); pintaEstado(); };
+$("c-etiq").checked = pref.etiq; $("c-etiq").onchange = e => { pref.etiq = e.target.checked; guardaPref(); dibujar(); };
+$("b-aero").classList.toggle("activo", pref.aero);
+$("b-aero").onclick = () => { pref.aero = !pref.aero; guardaPref(); $("b-aero").classList.toggle("activo", pref.aero); pintaAeropuertos(); };
+
+// ======================= mi ubicación =======================
+let marcaYo = null, avisoYo = null, vigiaGeo = null;
+function ponerYo(p) {
+  avisoYo = { lat:p.coords.latitude, lon:p.coords.longitude };
+  if (!marcaYo) marcaYo = L.circleMarker([avisoYo.lat, avisoYo.lon], { radius:7, color:"#fff", weight:2, fillColor:"#4cc3ff", fillOpacity:1, interactive:false }).addTo(mapa);
+  else marcaYo.setLatLng([avisoYo.lat, avisoYo.lon]);
+}
+function vigilarPosicion() {
+  if (vigiaGeo != null || !navigator.geolocation) return;
+  vigiaGeo = navigator.geolocation.watchPosition(ponerYo, e => toast("No se pudo obtener tu ubicación: " + e.message), { enableHighAccuracy:false, maximumAge:30000 });
+}
+$("b-yo").onclick = () => {
+  if (!navigator.geolocation) return toast("Este navegador no da la ubicación");
+  navigator.geolocation.getCurrentPosition(p => { ponerYo(p); mapa.setView([avisoYo.lat, avisoYo.lon], Math.max(mapa.getZoom(), 9)); vigilarPosicion(); },
+    e => toast("No se pudo obtener tu ubicación: " + e.message), { enableHighAccuracy:true, timeout:15000 });
+};
+
+// ======================= avisos =======================
+const avisados = new Map(); // hex -> instante del último aviso
+let tAvisoPropio = 0;
+function toast(t, ms = 6000) { const e = $("toast"); e.textContent = t; e.style.display = "block"; clearTimeout(e._t); e._t = setTimeout(() => e.style.display = "none", ms); }
+$("a-on").checked = pref.avisos.on; $("a-radio").value = pref.avisos.radio; $("a-alt").value = pref.avisos.alt;
+$("b-avisos").classList.toggle("activo", pref.avisos.on);
+$("a-on").onchange = async e => {
+  pref.avisos.on = e.target.checked; guardaPref(); $("b-avisos").classList.toggle("activo", pref.avisos.on);
+  if (pref.avisos.on) {
+    vigilarPosicion();
+    if ("Notification" in window && Notification.permission === "default") await Notification.requestPermission();
+    toast("Avisos activados: te diré cuándo pasa un avión a menos de " + pref.avisos.radio + " km");
+  }
+  dibujar();
+};
+$("a-radio").onchange = e => { pref.avisos.radio = +e.target.value; guardaPref(); dibujar(); };
+$("a-alt").onchange = e => { pref.avisos.alt = +e.target.value; guardaPref(); };
+if (pref.avisos.on) vigilarPosicion();
+
+async function comprobarAvisos() {
+  if (!pref.avisos.on || !avisoYo) return;
+  const t = Date.now();
+  // si mi posición queda fuera de la zona cargada, pido aparte los aviones de mi alrededor (como mucho cada 60 s)
+  const cubierta = ultimaZona && distM(ultimaZona.lat, ultimaZona.lon, avisoYo.lat, avisoYo.lon) / NM + pref.avisos.radio / 1.852 < ultimaZona.r;
+  let lista = [...aviones.values()];
+  if (!cubierta) {
+    if (t - tAvisoPropio < 60000) return;
+    tAvisoPropio = t;
+    try { const d = await pedirZona({ lat:avisoYo.lat, lon:avisoYo.lon, r:Math.ceil(pref.avisos.radio / 1.852) + 10 });
+      lista = d.ac.map(n => ({ ...n, tPos:t - (n.edad || 0) * 1000 })); } catch { return; }
+  }
+  for (const a of lista) {
+    if (a.suelo || (a.alt ?? 0) > pref.avisos.alt) continue;
+    const [la, lo] = posAhora(a, t), d = distM(avisoYo.lat, avisoYo.lon, la, lo) / 1000;
+    if (d > pref.avisos.radio) continue;
+    if (t - (avisados.get(a.h) || 0) < 15 * 60000) continue;
+    avisados.set(a.h, t);
+    const rt = a.f ? await rutaDe(a.f) : null;
+    const titulo = `✈ ${a.f || a.r || a.h.toUpperCase()} pasa cerca`;
+    const cuerpo = [rt && rt.origin && rt.destination ? `${rt.origin.iata_code}→${rt.destination.iata_code}` : "", a.t, a.alt != null ? `${fmt(a.alt)} ft (${fmt(a.alt * 0.3048)} m)` : "", `a ${fmt(d, 1)} km`].filter(Boolean).join(" · ");
+    toast(titulo + " · " + cuerpo, 9000);
+    if (navigator.vibrate) navigator.vibrate([120, 60, 120]);
+    if ("Notification" in window && Notification.permission === "granted") {
+      try { const reg = await navigator.serviceWorker?.getRegistration(); if (reg) reg.showNotification(titulo, { body:cuerpo, icon:"icono-192.png", tag:"avion-" + a.h }); else new Notification(titulo, { body:cuerpo, icon:"icono-192.png" }); } catch {}
+    }
+  }
+}
+
+// ======================= arranque =======================
+ponBase(pref.base);
+ajustaLienzo();
+actualizar();
+if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js");
+</script>
+</body>
+</html>
