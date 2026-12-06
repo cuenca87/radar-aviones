@@ -45,12 +45,21 @@
   .buscador button { background:var(--acento); color:#05101c; border:0; border-radius:8px; padding:0 12px; font:inherit; font-weight:600; cursor:pointer; }
   @media (max-width:640px) { .buscador { left:10px; right:62px; width:auto; } }
   /* ficha */
-  #ficha { position:absolute; z-index:1100; top:calc(10px + env(safe-area-inset-top)); bottom:calc(10px + env(safe-area-inset-bottom)); left:10px; width:340px; display:none; flex-direction:column; overflow:hidden; }
+  #ficha { position:absolute; z-index:1100; top:calc(10px + env(safe-area-inset-top)); max-height:calc(100% - 20px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); left:10px; width:340px; display:none; flex-direction:column; overflow:hidden; }
   #ficha.abierta { display:flex; }
   .f-cab { padding:10px 12px 8px; display:flex; align-items:flex-start; gap:8px; border-bottom:1px solid var(--borde); cursor:pointer; }
   .f-cab .indic { font-size:20px; font-weight:700; letter-spacing:.5px; }
   .f-cab .linea { color:var(--suave); font-size:12px; }
-  .f-cerrar { margin-left:auto; font-size:22px; line-height:1; color:var(--suave); cursor:pointer; padding:0 4px; }
+  .f-botones { margin-left:auto; display:flex; gap:2px; flex:none; }
+  .f-cerrar, .f-min { font-size:22px; line-height:1; color:var(--suave); cursor:pointer; padding:2px 6px; border-radius:6px; user-select:none; }
+  .f-cerrar:hover, .f-min:hover { color:var(--texto); background:rgba(255,255,255,.06); }
+  .f-min { font-size:17px; padding-top:4px; }
+  .f-resumen { display:none; color:var(--texto); font-size:12.5px; margin-top:3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #ficha.mini { width:300px; }
+  #ficha.mini .f-cuerpo { display:none; }
+  #ficha.mini .f-cab { border-bottom:0; padding-bottom:9px; }
+  #ficha.mini .f-cab .indic { font-size:17px; }
+  #ficha.mini .f-resumen { display:block; }
   .f-cuerpo { overflow:auto; padding:0 0 10px; }
   .foto { position:relative; background:#0b111b; aspect-ratio:16/9; display:grid; place-items:center; color:var(--suave); font-size:12px; overflow:hidden; }
   .foto img { width:100%; height:100%; object-fit:cover; display:block; }
@@ -79,7 +88,7 @@
   .leaflet-control-zoom { display:none; }
   @media (max-width:640px) {
     #ficha { top:auto; left:0; right:0; bottom:0; width:auto; max-height:72vh; border-radius:14px 14px 0 0; padding-bottom:env(safe-area-inset-bottom); }
-    #ficha.mini .f-cuerpo { display:none; }
+    #ficha.mini { width:auto; }
     .foto { aspect-ratio:auto; height:150px; }
     #leyenda .grad, #leyenda .marcas { width:150px; }
     body.con-ficha #leyenda { display:none; }
@@ -124,14 +133,14 @@
   <h4>Avisar cuando pase un avión cerca de mí</h4>
   <label><input type="checkbox" id="a-on"> Activar avisos</label>
   <label>Distancia <select id="a-radio"><option value="2">2 km</option><option value="5">5 km</option><option value="10">10 km</option><option value="20">20 km</option></select></label>
-  <label>Altitud <select id="a-alt"><option value="99999">cualquiera</option><option value="15000">menos de 15.000 ft (4.600 m)</option><option value="8000">menos de 8.000 ft (2.400 m)</option><option value="4000">menos de 4.000 ft (1.200 m)</option></select></label>
+  <label>Altitud <select id="a-alt"><option value="99999">cualquiera</option><option value="16404">menos de 5.000 m</option><option value="9843">menos de 3.000 m</option><option value="4921">menos de 1.500 m</option><option value="3281">menos de 1.000 m</option></select></label>
   <div class="nota">Funciona con la app abierta. En iPhone, las notificaciones solo llegan si la añades a la pantalla de inicio.</div>
 </div>
 
 <div id="ficha" class="caja">
   <div class="f-cab" id="f-cab">
-    <div style="min-width:0"><div class="indic" id="f-indic">—</div><div class="linea" id="f-linea"></div></div>
-    <div class="f-cerrar" id="f-cerrar" title="Cerrar">×</div>
+    <div style="min-width:0"><div class="indic" id="f-indic">—</div><div class="linea" id="f-linea"></div><div class="f-resumen" id="f-resumen"></div></div>
+    <div class="f-botones"><div class="f-min" id="f-min" title="Minimizar">▾</div><div class="f-cerrar" id="f-cerrar" title="Cerrar">×</div></div>
   </div>
   <div class="f-cuerpo">
     <div class="foto" id="f-foto">Sin foto</div>
@@ -147,7 +156,7 @@
 
 <div id="leyenda" class="caja">Altitud
   <div class="grad" id="grad"></div>
-  <div class="marcas"><span>0</span><span>10.000</span><span>20.000</span><span>30.000</span><span>40.000 ft</span></div>
+  <div class="marcas"><span>0</span><span>3.000</span><span>6.000</span><span>9.000</span><span>12.000 m</span></div>
 </div>
 <div id="toast" class="caja"></div>
 
@@ -173,6 +182,8 @@ const pref = JSON.parse(localStorage.getItem("radar-pref") || "{}");
 const guardaPref = () => localStorage.setItem("radar-pref", JSON.stringify(pref));
 if (!pref.base || !BASES_N.includes(pref.base)) pref.base = "oscuro"; pref.suelo ??= false; pref.etiq ??= true; pref.aero ??= true;
 pref.avisos ??= { on:false, radio:5, alt:99999 };
+{ const ops = [99999, 16404, 9843, 4921, 3281]; // límites de altitud de los avisos (pies, mostrados en metros)
+  if (!ops.includes(pref.avisos.alt)) pref.avisos.alt = ops.reduce((x, y) => Math.abs(y - pref.avisos.alt) < Math.abs(x - pref.avisos.alt) ? y : x); }
 
 // ======================= mapa =======================
 const mapa = L.map("mapa", { zoomControl:false, worldCopyJump:true, minZoom:3, maxZoom:15 })
@@ -199,7 +210,8 @@ function colorAlt(ft, suelo) {
   for (let i = 1; i < PARADAS.length; i++) if (ft <= PARADAS[i][0]) return mezcla(PARADAS[i-1][1], PARADAS[i][1], (ft - PARADAS[i-1][0]) / (PARADAS[i][0] - PARADAS[i-1][0]));
   return PARADAS[PARADAS.length-1][1];
 }
-$("grad").style.background = "linear-gradient(90deg," + [0,5000,10000,15000,20000,25000,30000,35000,40000].map(a => colorAlt(a)).join(",") + ")";
+// leyenda en metros (los datos llegan en pies: 1 ft = 0,3048 m)
+$("grad").style.background = "linear-gradient(90deg," + [0,1500,3000,4500,6000,7500,9000,10500,12000].map(m => colorAlt(m / 0.3048)).join(",") + ")";
 
 // ======================= estado de los aviones =======================
 // cada avión: datos del último dato + instante de la posición (tPos, ms) + corrección para suavizar saltos
@@ -398,7 +410,7 @@ const fotoDe = h => { if (!cacheFoto.has(h)) cacheFoto.set(h, proxy(`/foto?hex=$
 
 function seleccionar(h) {
   seleccion = h; seguir = false; $("f-seguir").classList.remove("activo");
-  $("ficha").classList.add("abierta"); $("ficha").classList.remove("mini"); document.body.classList.add("con-ficha");
+  $("ficha").classList.add("abierta"); ponMini(!!pref.fichaMini); document.body.classList.add("con-ficha");
   $("f-nota").textContent = "";
   const a = aviones.get(h); $("f-foto").innerHTML = "Buscando foto…"; $("f-ruta").style.display = "none";
   cargarTrayecto(h);
@@ -411,7 +423,10 @@ function seleccionar(h) {
 }
 function cerrarFicha() { seleccion = null; seguir = false; $("ficha").classList.remove("abierta"); document.body.classList.remove("con-ficha"); dibujar(); }
 $("f-cerrar").onclick = e => { e.stopPropagation(); cerrarFicha(); };
-$("f-cab").onclick = () => { if (matchMedia("(max-width:640px)").matches) $("ficha").classList.toggle("mini"); };
+// minimizar: solo la cabecera con un resumen (altitud, velocidad, ruta); se recuerda la elección
+function ponMini(m) { $("ficha").classList.toggle("mini", m); $("f-min").textContent = m ? "▴" : "▾"; $("f-min").title = m ? "Ampliar" : "Minimizar"; }
+$("f-min").onclick = e => { e.stopPropagation(); pref.fichaMini = !$("ficha").classList.contains("mini"); guardaPref(); ponMini(pref.fichaMini); };
+$("f-cab").onclick = () => { pref.fichaMini = !$("ficha").classList.contains("mini"); guardaPref(); ponMini(pref.fichaMini); };
 $("f-seguir").onclick = () => { seguir = !seguir; $("f-seguir").classList.toggle("activo", seguir); if (seguir) { const a = aviones.get(seleccion); if (a) centrarEn(posAhora(a)); } };
 // trayecto: se pide solo al seleccionar el avión (y se renueva si se vuelve a seleccionar pasados 2 min)
 let verTrayecto = pref.trayecto ?? true;
@@ -468,7 +483,7 @@ $("b-buscar").onclick = () => { const abierto = $("m-buscar").style.display === 
   $("m-buscar").style.display = abierto ? "none" : "block"; if (!abierto) { $("b-res").textContent = ""; $("b-texto").focus(); $("b-texto").select(); } };
 $("f-buscar").onsubmit = e => { e.preventDefault(); buscarAvion($("b-texto").value); };
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
-const fmt = (n, d = 0) => n == null ? "—" : Number(n).toLocaleString("es", { maximumFractionDigits:d, minimumFractionDigits:d });
+const fmt = (n, d = 0) => n == null ? "—" : Number(n).toLocaleString("es", { maximumFractionDigits:d, minimumFractionDigits:d, useGrouping:"always" });
 const RUMBOS = ["N","NE","E","SE","S","SO","O","NO"];
 function pintaFicha() {
   const a = aviones.get(seleccion); if (!a) { $("f-linea").textContent = "Sin señal reciente"; return; }
@@ -476,6 +491,8 @@ function pintaFicha() {
   $("f-indic").textContent = a.f || a.r || a.h.toUpperCase();
   const tipo = (av && (av.manufacturer ? av.manufacturer + " " : "") + (av.type || "")) || a.d || a.t || "";
   $("f-linea").textContent = [rt && rt.airline && rt.airline.name, tipo].filter(Boolean).join(" · ") || "Avión " + a.h.toUpperCase();
+  $("f-resumen").textContent = [a.suelo ? "En tierra" : a.alt != null ? fmt(a.alt * 0.3048) + " m" : "", a.gs != null ? fmt(a.gs * 1.852) + " km/h" : "",
+    rt && rt.origin && rt.destination ? (rt.origin.iata_code || rt.origin.icao_code) + " → " + (rt.destination.iata_code || rt.destination.icao_code) : ""].filter(Boolean).join(" · ");
   if (rt && rt.origin && rt.destination) {
     const [la, lo] = posAhora(a), o = rt.origin, d = rt.destination;
     const hecho = distM(o.latitude, o.longitude, la, lo), falta = distM(la, lo, d.latitude, d.longitude);
@@ -487,9 +504,9 @@ function pintaFicha() {
   }
   const m = a.alt != null ? a.alt * 0.3048 : null;
   const celdas = [
-    ["Altitud", a.suelo ? "En tierra" : a.alt == null ? "—" : `${fmt(a.alt)} ft · ${fmt(m)} m`],
+    ["Altitud", a.suelo ? "En tierra" : a.alt == null ? "—" : `${fmt(m)} m`],
     ["Velocidad", a.gs == null ? "—" : `${fmt(a.gs)} kt · ${fmt(a.gs * 1.852)} km/h`],
-    ["Vel. vertical", a.vr == null ? "—" : (a.vr > 100 ? "↗ " : a.vr < -100 ? "↘ " : "→ ") + fmt(a.vr) + " ft/min"],
+    ["Vel. vertical", a.vr == null ? "—" : (a.vr > 100 ? "↗ " : a.vr < -100 ? "↘ " : "→ ") + fmt(a.vr * 0.3048 / 60, 1) + " m/s"],
     ["Rumbo", a.trk == null ? "—" : `${fmt(a.trk)}° ${RUMBOS[Math.round(a.trk / 45) % 8]}`],
     ["Matrícula", a.r || (av && av.registration) || "—"],
     ["Modelo", a.t || (av && av.icao_type) || "—"],
@@ -589,7 +606,7 @@ async function comprobarAvisos() {
     avisados.set(a.h, t);
     const rt = a.f ? await rutaDe(a.f) : null;
     const titulo = `✈ ${a.f || a.r || a.h.toUpperCase()} pasa cerca`;
-    const cuerpo = [rt && rt.origin && rt.destination ? `${rt.origin.iata_code}→${rt.destination.iata_code}` : "", a.t, a.alt != null ? `${fmt(a.alt)} ft (${fmt(a.alt * 0.3048)} m)` : "", `a ${fmt(d, 1)} km`].filter(Boolean).join(" · ");
+    const cuerpo = [rt && rt.origin && rt.destination ? `${rt.origin.iata_code}→${rt.destination.iata_code}` : "", a.t, a.alt != null ? `${fmt(a.alt * 0.3048)} m de altitud` : "", `a ${fmt(d, 1)} km`].filter(Boolean).join(" · ");
     toast(titulo + " · " + cuerpo, 9000);
     if (navigator.vibrate) navigator.vibrate([120, 60, 120]);
     if ("Notification" in window && Notification.permission === "granted") {
