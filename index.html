@@ -71,6 +71,9 @@
   .ruta .ap b { font-size:22px; display:block; }
   .ruta .ap span { color:var(--suave); font-size:11.5px; display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .ruta .ap.dst { text-align:right; }
+  .ruta .aviso-ruta { grid-column:1/-1; color:var(--aviso); font-size:11px; }
+  .ruta .ap span.hora { color:var(--texto); font-size:12.5px; font-weight:600; margin-top:3px; }
+  .ruta .ap span.hora small { color:var(--suave); font-weight:400; font-size:11px; }
   .ruta .flecha { color:var(--acento); font-size:18px; }
   .progreso { grid-column:1/-1; height:4px; background:var(--borde); border-radius:2px; overflow:hidden; }
   .progreso i { display:block; height:100%; background:var(--acento); }
@@ -444,7 +447,7 @@ async function cargarTrayecto(h) {
   try {
     const j = await proxy(`/track?icao24=${h}`, 12000);
     if (!j.ruta || !j.ruta.length) throw new Error(j.error || "sin datos");
-    recorridos.set(h, j.ruta);
+    recorridos.set(h, j.ruta); if (seleccion === h) pintaFicha();
     if (seleccion === h) $("f-nota").textContent = `Trayecto desde las ${new Date(j.inicio * 1000).toLocaleTimeString("es", { hour:"2-digit", minute:"2-digit" })}` + (j.ruta[0][2] === 0 ? " (despegue)" : "") + ".";
     dibujar();
   } catch (e) {
@@ -496,17 +499,50 @@ function pintaFicha() {
   $("f-indic").textContent = a.f || a.r || a.h.toUpperCase();
   const tipo = (av && (av.manufacturer ? av.manufacturer + " " : "") + (av.type || "")) || a.d || a.t || "";
   $("f-linea").textContent = [rt && rt.airline && rt.airline.name, tipo].filter(Boolean).join(" · ") || "Avión " + a.h.toUpperCase();
-  $("f-resumen").textContent = [a.suelo ? "En tierra" : a.alt != null ? fmt(a.alt * 0.3048) + " m" : "", a.gs != null ? fmt(a.gs * 1.852) + " km/h" : "",
-    rt && rt.origin && rt.destination ? (rt.origin.iata_code || rt.origin.icao_code) + " → " + (rt.destination.iata_code || rt.destination.icao_code) : ""].filter(Boolean).join(" · ");
-  if (rt && rt.origin && rt.destination) {
-    const [la, lo] = posAhora(a), o = rt.origin, d = rt.destination;
-    const hecho = distM(o.latitude, o.longitude, la, lo), falta = distM(la, lo, d.latitude, d.longitude);
-    const pc = Math.max(0, Math.min(100, hecho / (hecho + falta) * 100));
-    $("f-ruta").style.display = "grid";
-    $("f-ruta").innerHTML = `<div class="ap"><b>${esc(o.iata_code || o.icao_code)}</b><span>${esc(o.municipality || o.name)}</span></div><div class="flecha">✈</div>
-      <div class="ap dst"><b>${esc(d.iata_code || d.icao_code)}</b><span>${esc(d.municipality || d.name)}</span></div>
-      <div class="progreso"><i style="width:${pc.toFixed(1)}%"></i></div>`;
+  // ---- ruta: la de adsbdb se contrasta con el despegue real (trayecto) y con el rumbo, porque a menudo es de otro vuelo ----
+  const [la, lo] = posAhora(a);
+  const hhmm = ms => new Date(ms).toLocaleTimeString("es", { hour:"2-digit", minute:"2-digit" });
+  const apObj = x => ({ icao_code:x[0], iata_code:x[1], name:x[2], municipality:x[3], latitude:x[4], longitude:x[5] });
+  const vaHacia = ap => { // ¿el avión vuela hacia ese aeropuerto?
+    if (!ap || a.suelo || !(a.gs > 80)) return false;
+    if (distM(la, lo, ap.latitude, ap.longitude) < 100000) return true;
+    const r = Math.PI / 180, y = Math.sin((ap.longitude - lo) * r) * Math.cos(ap.latitude * r),
+      x = Math.cos(la * r) * Math.sin(ap.latitude * r) - Math.sin(la * r) * Math.cos(ap.latitude * r) * Math.cos((ap.longitude - lo) * r);
+    const rumbo = (Math.atan2(y, x) / r + 360) % 360;
+    return Math.abs(((rumbo - (a.trk ?? rumbo)) + 540) % 360 - 180) < 50;
+  };
+  const rc = recorridos.get(a.h), ini = rc && rc.length && rc[0][2] < 2000 ? rc[0] : null; // trayecto que empieza en el despegue
+  const salida = ini ? ini[3] * 1000 : null;
+  let o = rt && rt.origin || null, d = rt && rt.destination || null, dudosa = false;
+  if (ini) {
+    const cerca = ap => ap && distM(ini[0], ini[1], ap.latitude, ap.longitude) < 25000;
+    if (cerca(o)) { /* ruta confirmada por el despegue */ }
+    else if (cerca(d)) [o, d] = [d, o]; // vuelo de vuelta con el mismo indicativo
+    else {
+      let mejor = null, dm = 25000;
+      for (const x of aeropuertos) { const dd = distM(ini[0], ini[1], x[4], x[5]); if (dd < dm) { dm = dd; mejor = x; } }
+      o = mejor ? apObj(mejor) : null;
+      if (!vaHacia(d)) d = null;
+    }
+  } else if (o && d && !a.suelo && !vaHacia(d)) dudosa = true;
+  // llegada estimada: lo que falta a la velocidad actual; los últimos 100 km (descenso y aproximación) a ~350 km/h y unos minutos de maniobra
+  let llegada = null;
+  if (d && vaHacia(d)) {
+    const kmh = a.gs * 1.852, km = distM(la, lo, d.latitude, d.longitude) / 1000, aprox = Math.min(km, 100);
+    llegada = Date.now() + ((km - aprox) / kmh + aprox / Math.min(kmh, 350)) * 3600000 + (km > 15 ? 5 : 2) * 60000;
   }
+  const cod = ap => ap ? ap.iata_code || ap.icao_code : "?";
+  $("f-resumen").textContent = [a.suelo ? "En tierra" : a.alt != null ? fmt(a.alt * 0.3048) + " m" : "", a.gs != null ? fmt(a.gs * 1.852) + " km/h" : "",
+    o || d ? cod(o) + " → " + cod(d) : "", llegada ? "llega ≈ " + hhmm(Math.round(llegada / 300000) * 300000) : ""].filter(Boolean).join(" · ");
+  if (o || d) {
+    const pc = o && d ? (h => Math.max(0, Math.min(100, h / (h + distM(la, lo, d.latitude, d.longitude)) * 100)))(distM(o.latitude, o.longitude, la, lo)) : null;
+    const ap = (x, txt) => x ? `<b>${esc(cod(x))}</b><span>${esc(x.municipality || x.name)}</span>` : `<b>—</b><span>${txt}</span>`;
+    $("f-ruta").style.display = "grid";
+    $("f-ruta").innerHTML = `<div class="ap">${ap(o, "Origen desconocido")}${salida ? `<span class="hora"><small>Salida</small> ${hhmm(salida)}</span>` : ""}</div><div class="flecha">✈</div>
+      <div class="ap dst">${ap(d, "Destino desconocido")}${llegada ? `<span class="hora"><small>Llegada aprox.</small> ${hhmm(Math.round(llegada / 300000) * 300000)}</span>` : ""}</div>
+      ${pc != null ? `<div class="progreso"><i style="width:${pc.toFixed(1)}%"></i></div>` : ""}
+      ${dudosa ? `<div class="aviso-ruta">Ruta sin confirmar: el avión no vuela hacia ese destino</div>` : ""}`;
+  } else $("f-ruta").style.display = "none";
   const m = a.alt != null ? a.alt * 0.3048 : null;
   const celdas = [
     ["Altitud", a.suelo ? "En tierra" : a.alt == null ? "—" : `${fmt(m)} m`],
