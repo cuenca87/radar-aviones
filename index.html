@@ -542,7 +542,7 @@ function pintaFicha() {
       <div class="ap dst">${ap(d, "Destino desconocido")}${llegada ? `<span class="hora"><small>Llegada aprox.</small> ${hhmm(Math.round(llegada / 300000) * 300000)}</span>` : ""}</div>
       ${pc != null ? `<div class="progreso"><i style="width:${pc.toFixed(1)}%"></i></div>` : ""}
       ${dudosa ? `<div class="aviso-ruta">Ruta sin confirmar: el avión no vuela hacia ese destino</div>` : ""}`;
-  } else $("f-ruta").style.display = "none";
+  } else { $("f-ruta").style.display = "none"; $("f-ruta").innerHTML = ""; }
   const m = a.alt != null ? a.alt * 0.3048 : null;
   const celdas = [
     ["Altitud", a.suelo ? "En tierra" : a.alt == null ? "—" : `${fmt(m)} m`],
