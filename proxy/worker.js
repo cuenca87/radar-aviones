@@ -2,8 +2,9 @@
 // Las API de origen no admiten CORS: este Worker las consulta, normaliza el formato y añade CORS.
 //   GET /area?lat=..&lon=..&r=..   aviones en un círculo (r en millas náuticas, máx. 250)
 //        1º adsb.lol (secreto ADSBLOL_KEY = clave; sin ella, cupo por IP compartida); si falla -> OpenSky
-//   GET /track?icao24=..           recorrido del vuelo actual (OpenSky)
+//   GET /track?icao24=..           recorrido del vuelo actual (adsb.lol; respaldo OpenSky)
 //   GET /foto?hex=..               foto del avión (planespotters.net)
+//   GET /buscar?q=..               buscar un avión por indicativo, nº de vuelo, matrícula o código ICAO
 // OpenSky con cuenta: secretos OPENSKY_CLIENT_ID y OPENSKY_CLIENT_SECRET (wrangler secret put ...).
 // Sin ellos usa OpenSky anónimo (cupo menor).
 // Caché en memoria por isolate (la Cache API no funciona en *.workers.dev): misma zona redondeada = 1 petición cada 8 s.
@@ -121,6 +122,59 @@ async function areaOpenSky(env, lat, lon, r) {
   };
 }
 
+// ---- recorrido del vuelo actual (adsb.lol /1/trace/full, formato readsb) ----
+// Cada punto: [segundos desde timestamp, lat, lon, alt ft | "ground", gs, track, flags, vr, ...]; flags & 2 = empieza un tramo nuevo.
+// Se devuelve solo el último tramo (el vuelo en curso), reducido a ~800 puntos: [lat, lon, alt, t_unix].
+async function trazaAdsbLol(env, h) {
+  // el recorrido completo se escribe cada pocos minutos: se le añaden los puntos más recientes (trace/recent)
+  const cab = { "User-Agent": UA, ...(env.ADSBLOL_KEY ? { "x-api-key": env.ADSBLOL_KEY } : {}) };
+  const [res, rec] = await Promise.all([
+    fetch(`https://api.adsb.lol/1/trace/full/${h}`, { headers: cab, signal: AbortSignal.timeout(10000) }),
+    fetch(`https://api.adsb.lol/1/trace/recent/${h}`, { headers: cab, signal: AbortSignal.timeout(10000) }).then(r => r.ok ? r.json() : { error: r.status }).catch(e => ({ error: String(e) })),
+  ]);
+  if (res.status === 404) throw new Error("sin recorrido guardado");
+  if (!res.ok) throw new Error("adsb.lol traza " + res.status);
+  const j = await res.json(), tr = j.trace || [];
+  let añadidos = 0;
+  if (rec && rec.trace && rec.trace.length) {
+    const fin = j.timestamp + (tr.length ? tr[tr.length - 1][0] : 0);
+    for (const p of rec.trace) { const t = rec.timestamp + p[0]; if (t > fin + 1) { tr.push([t - j.timestamp, ...p.slice(1)]); añadidos++; } }
+  }
+  let ini = 0;
+  for (let i = tr.length - 1; i > 0; i--) if (tr[i][6] & 2) { ini = i; break; }
+  // si el último tramo empieza en tierra y hay un despegue después, se corta en el último punto en tierra
+  let tramo = tr.slice(ini);
+  const ultTierra = tramo.map(p => p[3] === "ground").lastIndexOf(true);
+  if (ultTierra > 0 && ultTierra < tramo.length - 1) tramo = tramo.slice(ultTierra);
+  const paso = Math.max(1, Math.ceil(tramo.length / 800));
+  const ruta = tramo.filter((p, i) => i % paso === 0 || i === tramo.length - 1)
+    .map(p => [p[1], p[2], p[3] === "ground" ? 0 : p[3], Math.round(j.timestamp + p[0])]);
+  return { fuente: "adsb.lol", recientes: añadidos, recErr: rec && rec.error || undefined, inicio: ruta.length ? ruta[0][3] : null, fin: ruta.length ? ruta[ruta.length - 1][3] : null, ruta };
+}
+
+// ---- búsqueda: indicativo (IBE3456), vuelo comercial (IB3456), matrícula (EC-MIH) o código ICAO (3451cf) ----
+async function adsbLolLista(env, ruta) {
+  const res = await fetch("https://api.adsb.lol" + ruta, { headers: { "User-Agent": UA, ...(env.ADSBLOL_KEY ? { "x-api-key": env.ADSBLOL_KEY } : {}) }, signal: AbortSignal.timeout(8000) });
+  if (!res.ok) throw new Error("adsb.lol " + res.status);
+  const j = await res.json();
+  return normalizarReadsb("adsb.lol", j.ac || [], j.now || Date.now()).ac;
+}
+async function buscar(env, q) {
+  const vistos = new Map(), añade = l => l.forEach(a => vistos.set(a.h, a));
+  if (/^[0-9A-F]{6}$/.test(q)) añade(await adsbLolLista(env, "/v2/hex/" + q.toLowerCase()));
+  if (!vistos.size && !q.includes("-")) añade(await adsbLolLista(env, "/v2/callsign/" + q));
+  if (!vistos.size) añade(await adsbLolLista(env, "/v2/reg/" + q));
+  let via = "";
+  if (!vistos.size && /^[A-Z0-9]{2}\d{1,4}[A-Z]?$/.test(q)) { // número comercial (IATA) -> indicativo ICAO con adsbdb
+    try {
+      const r = await fetch("https://api.adsbdb.com/v0/callsign/" + q, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(6000) });
+      const icao = r.ok ? (await r.json()).response?.flightroute?.callsign_icao : null;
+      if (icao && icao !== q) { añade(await adsbLolLista(env, "/v2/callsign/" + icao)); via = icao; }
+    } catch (e) { /* sin traducción */ }
+  }
+  return { q, via, ac: [...vistos.values()].filter(a => a.lat != null) };
+}
+
 export default {
   async fetch(req, env) {
     if (req.method === "OPTIONS") return new Response(null, { headers: { ...cors(req), "Access-Control-Allow-Methods": "GET", "Access-Control-Max-Age": "86400" } });
@@ -140,8 +194,19 @@ export default {
       if (url.pathname === "/track") {
         const h = (url.searchParams.get("icao24") || "").toLowerCase();
         if (!/^[0-9a-f]{6}$/.test(h)) return json(req, { error: "icao24" }, 400);
-        const d = await memoizar("t" + h, 60000, () => openSky(env, `/tracks/all?icao24=${h}&time=0`));
-        return json(req, { inicio: d.startTime, fin: d.endTime, ruta: (d.path || []).map(p => [p[1], p[2], p[3] != null ? Math.round(p[3] / 0.3048) : null, p[0]]) });
+        const d = await memoizar("t" + h, 30000, async () => {
+          try { return await trazaAdsbLol(env, h); }
+          catch (e) { // respaldo: OpenSky (no responde desde Cloudflare ni Vercel, pero por si acaso)
+            const o = await openSky(env, `/tracks/all?icao24=${h}&time=0`);
+            return { fuente: "OpenSky", inicio: o.startTime, fin: o.endTime, ruta: (o.path || []).map(p => [p[1], p[2], p[3] != null ? Math.round(p[3] / 0.3048) : null, p[0]]) };
+          }
+        });
+        return json(req, d);
+      }
+      if (url.pathname === "/buscar") {
+        const q = (url.searchParams.get("q") || "").toUpperCase().replace(/\s+/g, "");
+        if (!/^[A-Z0-9-]{2,10}$/.test(q)) return json(req, { error: "q" }, 400);
+        return json(req, await memoizar("b" + q, 8000, () => buscar(env, q)));
       }
       if (url.pathname === "/foto") {
         // fotos de planespotters.net: su API exige un User-Agent descriptivo; la app muestra autor y enlace
@@ -154,7 +219,7 @@ export default {
         });
         return json(req, d, 200, { "Cache-Control": "public, max-age=21600" });
       }
-      if (url.pathname === "/") return json(req, { ok: true, rutas: ["/area?lat&lon&r", "/track?icao24"], cupoAdsb, adsbAgotado: Date.now() < adsbAgotadoHasta, openskyCuenta: !!env.OPENSKY_CLIENT_ID, claveAdsb: !!env.ADSBLOL_KEY, openskyCaido: Date.now() < openskyCaidoHasta });
+      if (url.pathname === "/") return json(req, { ok: true, rutas: ["/area?lat&lon&r", "/track?icao24", "/buscar?q", "/foto?hex"], cupoAdsb, adsbAgotado: Date.now() < adsbAgotadoHasta, openskyCuenta: !!env.OPENSKY_CLIENT_ID, claveAdsb: !!env.ADSBLOL_KEY, openskyCaido: Date.now() < openskyCaidoHasta });
       return json(req, { error: "ruta" }, 404);
     } catch (e) {
       return json(req, { error: String(e.message || e), adsb: errAdsb }, 502);

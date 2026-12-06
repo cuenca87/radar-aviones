@@ -38,6 +38,12 @@
   .menu label { display:flex; gap:8px; align-items:center; padding:4px 0; cursor:pointer; }
   .menu select { background:var(--fondo); color:var(--texto); border:1px solid var(--borde); border-radius:6px; padding:3px 6px; }
   .menu .nota { color:var(--suave); font-size:11px; margin-top:6px; }
+  .buscador { width:300px; }
+  .buscador form { display:flex; gap:6px; }
+  .buscador input { flex:1; min-width:0; background:var(--fondo); color:var(--texto); border:1px solid var(--borde); border-radius:8px; padding:8px 10px; font:inherit; font-size:16px; text-transform:uppercase; }
+  .buscador input:focus { outline:none; border-color:var(--acento); }
+  .buscador button { background:var(--acento); color:#05101c; border:0; border-radius:8px; padding:0 12px; font:inherit; font-weight:600; cursor:pointer; }
+  @media (max-width:640px) { .buscador { left:10px; right:62px; width:auto; } }
   /* ficha */
   #ficha { position:absolute; z-index:1100; top:calc(10px + env(safe-area-inset-top)); bottom:calc(10px + env(safe-area-inset-bottom)); left:10px; width:340px; display:none; flex-direction:column; overflow:hidden; }
   #ficha.abierta { display:flex; }
@@ -87,6 +93,7 @@
 <div class="barra">
   <div id="titulo" class="caja"><b>✈ Radar de aviones</b><span id="estado">Cargando…</span></div>
   <div class="botones">
+    <div class="caja boton" id="b-buscar" title="Buscar un vuelo">🔍</div>
     <div class="caja boton" id="b-capas" title="Mapa base">🗺️</div>
     <div class="caja boton" id="b-yo" title="Mi ubicación">📍</div>
     <div class="caja boton" id="b-avisos" title="Avisos de aviones cerca">🔔</div>
@@ -94,6 +101,13 @@
   </div>
 </div>
 <div id="aviso-zoom" class="caja"></div>
+
+<div id="m-buscar" class="caja menu buscador">
+  <h4>Buscar un avión en el aire</h4>
+  <form id="f-buscar" autocomplete="off"><input id="b-texto" type="search" placeholder="IBE3456, IB3456, EC-MIH…" enterkeyhint="search" autocapitalize="characters" spellcheck="false"><button type="submit">Buscar</button></form>
+  <div class="nota">Indicativo del vuelo, número comercial, matrícula o código ICAO. Busca en todo el mundo.</div>
+  <div id="b-res" class="nota" style="color:var(--aviso)"></div>
+</div>
 
 <div id="m-capas" class="caja menu">
   <h4>Mapa base</h4>
@@ -125,7 +139,7 @@
     <div class="datos" id="f-datos"></div>
     <div class="acciones">
       <button id="f-seguir">🎯 Seguir</button>
-      <button id="f-recorrido">〰 Recorrido completo</button>
+      <button id="f-recorrido">〰 Ocultar trayecto</button>
     </div>
     <div class="nota-f" id="f-nota"></div>
   </div>
@@ -192,7 +206,7 @@ $("grad").style.background = "linear-gradient(90deg," + [0,5000,10000,15000,2000
 const aviones = new Map();
 let seleccion = null, seguir = false, ultimaZona = null, ultimaOk = 0, fuente = "", errores = 0, cargando = false;
 const rastros = new Map();       // hex -> [[lat, lon, alt, t]] acumulado mientras la app está abierta
-const recorridos = new Map();    // hex -> recorrido completo (OpenSky)
+const recorridos = new Map();    // hex -> trayecto del vuelo actual [[lat, lon, alt, t_unix]] (adsb.lol)
 
 function mover(lat, lon, rumbo, metros) { // desplaza sobre la esfera
   const R = 6371008.8, d = metros / R, th = rumbo * Math.PI / 180, f1 = lat * Math.PI / 180, l1 = lon * Math.PI / 180;
@@ -223,7 +237,7 @@ function recibir(d) {
       if (distM(la, lo, nl, nn) < 20000) { n.corrLat = la - nl; n.corrLon = lo - nn; n.corrT = t0; } }
     aviones.set(n.h, n);
     const r = rastros.get(n.h) || []; const u = r[r.length - 1];
-    if (!u || u[0] !== n.lat || u[1] !== n.lon) { r.push([n.lat, n.lon, n.alt, n.tPos]); if (r.length > 400) r.shift(); rastros.set(n.h, r); }
+    if (!u || u[0] !== n.lat || u[1] !== n.lon) { r.push([n.lat, n.lon, n.alt, n.tPos / 1000]); if (r.length > 400) r.shift(); rastros.set(n.h, r); }
   }
   // quita los que ya no aparecen en la zona pedida (o que llevan más de 60 s sin dato)
   for (const [h, a] of aviones) {
@@ -318,11 +332,12 @@ function dibujar() {
   const s = mapa.getSize(); ctx.clearRect(0, 0, s.x, s.y);
   const t = Date.now(), z = mapa.getZoom();
   const esc = z <= 5 ? 0.85 : z <= 7 ? 1 : z <= 9 ? 1.15 : 1.3;
-  // rastro del seleccionado: recorrido completo (si se pidió) + lo acumulado + hasta la posición actual
-  if (seleccion) {
+  // trayecto del seleccionado: recorrido del vuelo (adsb.lol) + lo recibido después + hasta la posición actual
+  if (seleccion && verTrayecto) {
     const a = aviones.get(seleccion);
-    const rc = recorridos.get(seleccion); if (rc) dibujaLinea(rc, 2.5, 0.85, false);
-    const r = (rastros.get(seleccion) || []).slice();
+    const rc = recorridos.get(seleccion), finRc = rc && rc.length ? rc[rc.length - 1][3] * 1000 : 0;
+    const r = rc ? rc.slice() : [];
+    for (const p of rastros.get(seleccion) || []) if (p[3] * 1000 > finRc) r.push(p);
     if (a) { const [la, lo] = posAhora(a, t); r.push([la, lo, a.alt]); }
     dibujaLinea(r, 3, 1, false);
   }
@@ -356,8 +371,9 @@ function dibujar() {
       ctx.strokeText(txt, p.x + 13 * esc, p.y + 1); ctx.fillText(txt, p.x + 13 * esc, p.y + 1);
     }
   }
-  if (seleccion && seguir) { const a = aviones.get(seleccion); if (a && a._px) { const c = mapa.getSize().divideBy(2);
-    if (Math.abs(a._px.x - c.x) > 2 || Math.abs(a._px.y - c.y) > 2) mapa.panTo(posAhora(a, t), { animate:false }); } }
+  if (seleccion && seguir) { const a = aviones.get(seleccion); if (a && a._px) { const f = $("ficha"), c = mapa.getSize().divideBy(2);
+    if (matchMedia("(max-width:640px)").matches && f.classList.contains("abierta")) c.y -= f.offsetHeight / 2;
+    if (Math.abs(a._px.x - c.x) > 2 || Math.abs(a._px.y - c.y) > 2) centrarEn(posAhora(a, t), undefined, false); } }
 }
 setInterval(() => { if (!document.hidden) dibujar(); }, 200);
 
@@ -383,8 +399,9 @@ const fotoDe = h => { if (!cacheFoto.has(h)) cacheFoto.set(h, proxy(`/foto?hex=$
 function seleccionar(h) {
   seleccion = h; seguir = false; $("f-seguir").classList.remove("activo");
   $("ficha").classList.add("abierta"); $("ficha").classList.remove("mini"); document.body.classList.add("con-ficha");
-  $("f-nota").textContent = ""; $("f-recorrido").disabled = false; $("f-recorrido").classList.toggle("activo", recorridos.has(h));
+  $("f-nota").textContent = "";
   const a = aviones.get(h); $("f-foto").innerHTML = "Buscando foto…"; $("f-ruta").style.display = "none";
+  cargarTrayecto(h);
   pintaFicha();
   fotoDe(h).then(f => { if (seleccion !== h) return;
     $("f-foto").innerHTML = f ? `<img src="${f.thumbnail_large ? f.thumbnail_large.src : f.thumbnail.src}" alt="Foto del avión"><a class="credito" href="${f.link}" target="_blank" rel="noopener">© ${esc(f.photographer)} · planespotters.net</a>` : "Sin foto disponible"; });
@@ -395,19 +412,61 @@ function seleccionar(h) {
 function cerrarFicha() { seleccion = null; seguir = false; $("ficha").classList.remove("abierta"); document.body.classList.remove("con-ficha"); dibujar(); }
 $("f-cerrar").onclick = e => { e.stopPropagation(); cerrarFicha(); };
 $("f-cab").onclick = () => { if (matchMedia("(max-width:640px)").matches) $("ficha").classList.toggle("mini"); };
-$("f-seguir").onclick = () => { seguir = !seguir; $("f-seguir").classList.toggle("activo", seguir); if (seguir) { const a = aviones.get(seleccion); if (a) mapa.panTo(posAhora(a)); } };
-$("f-recorrido").onclick = async () => {
-  const h = seleccion; if (!h) return;
-  if (recorridos.has(h)) { recorridos.delete(h); $("f-recorrido").classList.remove("activo"); dibujar(); return; }
-  $("f-nota").textContent = "Pidiendo el recorrido del vuelo…";
+$("f-seguir").onclick = () => { seguir = !seguir; $("f-seguir").classList.toggle("activo", seguir); if (seguir) { const a = aviones.get(seleccion); if (a) centrarEn(posAhora(a)); } };
+// trayecto: se pide solo al seleccionar el avión (y se renueva si se vuelve a seleccionar pasados 2 min)
+let verTrayecto = pref.trayecto ?? true;
+const tTrayecto = new Map();
+function pintaBotonTrayecto() { $("f-recorrido").textContent = verTrayecto ? "〰 Ocultar trayecto" : "〰 Ver trayecto"; $("f-recorrido").classList.toggle("activo", verTrayecto); }
+async function cargarTrayecto(h) {
+  pintaBotonTrayecto();
+  if (!verTrayecto || Date.now() - (tTrayecto.get(h) || 0) < 120000) return;
+  tTrayecto.set(h, Date.now());
   try {
-    const j = await proxy(`/track?icao24=${h}`, 10000);
+    const j = await proxy(`/track?icao24=${h}`, 12000);
     if (!j.ruta || !j.ruta.length) throw new Error(j.error || "sin datos");
-    recorridos.set(h, j.ruta); $("f-recorrido").classList.add("activo");
-    $("f-nota").textContent = `Recorrido desde las ${new Date(j.inicio * 1000).toLocaleTimeString("es", { hour:"2-digit", minute:"2-digit" })} (OpenSky).`;
+    recorridos.set(h, j.ruta);
+    if (seleccion === h) $("f-nota").textContent = `Trayecto desde las ${new Date(j.inicio * 1000).toLocaleTimeString("es", { hour:"2-digit", minute:"2-digit" })}` + (j.ruta[0][2] === 0 ? " (despegue)" : "") + ".";
     dibujar();
-  } catch (e) { $("f-nota").textContent = "El recorrido completo no está disponible ahora (" + e.message + "). Se dibuja el rastro desde que abriste la app."; }
-};
+  } catch (e) {
+    tTrayecto.delete(h);
+    if (seleccion === h) $("f-nota").textContent = "El trayecto no está disponible ahora (" + e.message + "). Se dibuja el rastro desde que abriste la app.";
+  }
+}
+$("f-recorrido").onclick = () => { verTrayecto = !verTrayecto; pref.trayecto = verTrayecto; guardaPref(); if (seleccion) cargarTrayecto(seleccion); dibujar(); };
+
+// centra un punto en la parte visible del mapa (en el móvil la ficha tapa la mitad de abajo)
+function centrarEn(ll, zoom, animar = true) {
+  const z = zoom ?? mapa.getZoom(), f = $("ficha");
+  let pt = mapa.project(ll, z);
+  if (matchMedia("(max-width:640px)").matches && f.classList.contains("abierta")) pt = pt.add([0, f.offsetHeight / 2]);
+  mapa.setView(mapa.unproject(pt, z), z, { animate:animar });
+}
+
+// ======================= buscador =======================
+async function buscarAvion(texto) {
+  const q = texto.toUpperCase().replace(/\s+/g, "");
+  if (q.length < 2) return;
+  $("b-res").textContent = "Buscando…";
+  const norm = s => (s || "").toUpperCase().replace(/[\s-]/g, "");
+  // primero entre los aviones ya cargados
+  let a = [...aviones.values()].find(x => norm(x.f) === norm(q) || norm(x.r) === norm(q) || x.h.toUpperCase() === q);
+  if (!a) {
+    try {
+      const j = await proxy(`/buscar?q=${encodeURIComponent(q)}`, 12000);
+      if (!j.ac || !j.ac.length) { $("b-res").textContent = `No hay ningún avión en el aire con «${q}»` + (j.via ? ` (${j.via})` : "") + "."; return; }
+      const t0 = Date.now();
+      a = { ...j.ac[0], tPos:t0 - Math.min(60, j.ac[0].edad || 0) * 1000, visto:t0 };
+      aviones.set(a.h, a);
+      if (j.ac.length > 1) toast(`${j.ac.length} aviones con «${q}»: se muestra el primero`);
+    } catch (e) { $("b-res").textContent = "No se pudo buscar ahora (" + e.message + ")."; return; }
+  }
+  $("b-res").textContent = ""; $("m-buscar").style.display = "none"; $("b-texto").blur();
+  seleccionar(a.h);
+  centrarEn(posAhora(a), Math.max(mapa.getZoom(), 8), false);
+}
+$("b-buscar").onclick = () => { const abierto = $("m-buscar").style.display === "block"; document.querySelectorAll(".menu").forEach(x => x.style.display = "none");
+  $("m-buscar").style.display = abierto ? "none" : "block"; if (!abierto) { $("b-res").textContent = ""; $("b-texto").focus(); $("b-texto").select(); } };
+$("f-buscar").onsubmit = e => { e.preventDefault(); buscarAvion($("b-texto").value); };
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
 const fmt = (n, d = 0) => n == null ? "—" : Number(n).toLocaleString("es", { maximumFractionDigits:d, minimumFractionDigits:d });
 const RUMBOS = ["N","NE","E","SE","S","SO","O","NO"];
