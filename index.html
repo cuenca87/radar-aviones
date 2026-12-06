@@ -140,7 +140,16 @@
 <script>
 "use strict";
 // ======================= configuración =======================
-const PROXY = "https://radar-aviones-proxy.riosyembalses.workers.dev";
+const PROXY_CF = "https://radar-aviones-proxy.riosyembalses.workers.dev";
+const PROXY_VERCEL = "https://aviones-proxy.vercel.app"; // reserva: los días de fútbol LaLiga bloquea *.workers.dev en España
+let reservaHasta = 0;   // mientras dure, se va directo a Vercel
+// pide al Worker de Cloudflare; si no responde o falla, repite en Vercel y sigue allí 10 min
+async function proxy(ruta, ms = 15000) {
+  const intento = async base => { const r = await fetch(base + ruta, { signal:AbortSignal.timeout(ms) }); const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(j.error || ("HTTP " + r.status)), { j }); return j; };
+  if (Date.now() < reservaHasta) return intento(PROXY_VERCEL);
+  try { return await intento(PROXY_CF); }
+  catch (e) { const j = await intento(PROXY_VERCEL); reservaHasta = Date.now() + 600000; return j; }
+}
 const REFRESCO = 12000;          // ms entre actualizaciones con la pestaña visible
 const R_MAX = 250;               // radio máximo por petición (millas náuticas)
 const NM = 1852;
@@ -232,9 +241,8 @@ function zonaVisible() {
   return { lat:c.lat, lon:((c.lng + 540) % 360) - 180, r:Math.min(R_MAX, Math.max(15, Math.ceil(r))), recortada:r > R_MAX };
 }
 async function pedirZona(z) {
-  const res = await fetch(`${PROXY}/area?lat=${z.lat.toFixed(3)}&lon=${z.lon.toFixed(3)}&r=${z.r}`, { signal:AbortSignal.timeout(15000) });
-  const j = await res.json().catch(() => ({}));
-  if (!res.ok || !j.ac) throw new Error(j.error || ("HTTP " + res.status));
+  const j = await proxy(`/area?lat=${z.lat.toFixed(3)}&lon=${z.lon.toFixed(3)}&r=${z.r}`, 8000);
+  if (!j.ac) throw new Error(j.error || "sin datos");
   return j;
 }
 let temporizador = null;
@@ -263,7 +271,7 @@ function pintaEstado() {
   const e = $("estado");
   if (!ultimaOk && errores) { e.textContent = `Sin datos todavía · reintentando (${ultimaError})`; e.className = "error"; return; }
   e.className = errores >= 3 || hace > 45 ? "error" : "";
-  e.textContent = `${n.toLocaleString("es")} aviones · ${fuente} · ` + (hace == null ? "…" : hace < 3 ? "ahora" : `hace ${hace} s`) + (errores ? " · reintentando" : "");
+  e.textContent = `${n.toLocaleString("es")} aviones · ${fuente}${Date.now() < reservaHasta ? " (reserva)" : ""} · ` + (hace == null ? "…" : hace < 3 ? "ahora" : `hace ${hace} s`) + (errores ? " · reintentando" : "");
 }
 setInterval(pintaEstado, 1000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) actualizar(); });
@@ -370,7 +378,7 @@ async function jsonCache(cache, clave, url, transf) {
 }
 const rutaDe = f => jsonCache(cacheRuta, f, `https://api.adsbdb.com/v0/callsign/${encodeURIComponent(f)}`, j => j.response && j.response.flightroute || null);
 const avionDe = h => jsonCache(cacheAvion, h, `https://api.adsbdb.com/v0/aircraft/${h}`, j => j.response && j.response.aircraft || null);
-const fotoDe = h => jsonCache(cacheFoto, h, `${PROXY}/foto?hex=${h}`, j => j.photos && j.photos[0] || null);
+const fotoDe = h => { if (!cacheFoto.has(h)) cacheFoto.set(h, proxy(`/foto?hex=${h}`, 8000).then(j => j.photos && j.photos[0] || null).catch(() => null)); return cacheFoto.get(h); };
 
 function seleccionar(h) {
   seleccion = h; seguir = false; $("f-seguir").classList.remove("activo");
@@ -393,8 +401,8 @@ $("f-recorrido").onclick = async () => {
   if (recorridos.has(h)) { recorridos.delete(h); $("f-recorrido").classList.remove("activo"); dibujar(); return; }
   $("f-nota").textContent = "Pidiendo el recorrido del vuelo…";
   try {
-    const r = await fetch(`${PROXY}/track?icao24=${h}`, { signal:AbortSignal.timeout(15000) }); const j = await r.json();
-    if (!r.ok || !j.ruta || !j.ruta.length) throw new Error(j.error || "sin datos");
+    const j = await proxy(`/track?icao24=${h}`, 10000);
+    if (!j.ruta || !j.ruta.length) throw new Error(j.error || "sin datos");
     recorridos.set(h, j.ruta); $("f-recorrido").classList.add("activo");
     $("f-nota").textContent = `Recorrido desde las ${new Date(j.inicio * 1000).toLocaleTimeString("es", { hour:"2-digit", minute:"2-digit" })} (OpenSky).`;
     dibujar();

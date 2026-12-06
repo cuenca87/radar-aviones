@@ -1,0 +1,5 @@
+{
+  "name": "aviones-proxy",
+  "private": true,
+  "description": "Proxy de reserva (fuera de Cloudflare) para radar-aviones"
+}

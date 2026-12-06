@@ -1,5 +1,5 @@
 // Service worker: guarda la app para abrirla sin esperar; los datos en vivo siempre van a la red.
-const VERSION = "radar-v1";
+const VERSION = "radar-v2";
 const APP = ["./", "index.html", "aeropuertos.json", "manifest.json", "icono.svg", "icono-192.png", "icono-512.png",
   "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css", "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(VERSION).then(c => c.addAll(APP)).then(() => self.skipWaiting())); });
