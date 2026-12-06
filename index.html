@@ -29,7 +29,7 @@
   .botones { margin-left:auto; display:flex; flex-direction:column; gap:8px; }
   .boton { width:42px; height:42px; display:grid; place-items:center; font-size:19px; cursor:pointer; color:var(--texto); user-select:none; }
   .boton.activo { border-color:var(--acento); box-shadow:0 0 0 1px var(--acento) inset; }
-  #aviso-zoom { position:absolute; z-index:790; top:calc(70px + env(safe-area-inset-top)); left:50%; transform:translateX(-50%); padding:6px 12px; font-size:12px; color:var(--aviso); display:none; }
+  #aviso-zoom { cursor:pointer; max-width:calc(100% - 150px); text-align:center; position:absolute; z-index:790; top:calc(70px + env(safe-area-inset-top)); left:50%; transform:translateX(-50%); padding:6px 12px; font-size:12px; color:var(--aviso); display:none; }
   #leyenda { position:absolute; z-index:790; left:10px; bottom:calc(22px + env(safe-area-inset-bottom)); padding:6px 10px 5px; font-size:11px; color:var(--suave); }
   #leyenda .grad { width:190px; height:8px; border-radius:4px; margin:3px 0 2px; }
   #leyenda .marcas { display:flex; justify-content:space-between; width:190px; }
@@ -117,7 +117,7 @@
     <div class="caja boton" id="b-aero" title="Aeropuertos">🛬</div>
   </div>
 </div>
-<div id="aviso-zoom" class="caja"></div>
+<div id="aviso-zoom" class="caja" title="Cerrar"></div>
 
 <div id="m-buscar" class="caja menu buscador">
   <h4>Buscar un avión en el aire</h4>
@@ -182,6 +182,7 @@ async function proxy(ruta, ms = 15000) {
   catch (e) { const j = await intento(PROXY_VERCEL); reservaHasta = Date.now() + 600000; return j; }
 }
 const REFRESCO = 12000;          // ms entre actualizaciones con la pestaña visible
+let vistaAmplia = false;
 const R_MAX = 250;               // radio máximo por petición (millas náuticas)
 const NM = 1852;
 const $ = id => document.getElementById(id);
@@ -286,8 +287,7 @@ async function actualizar() {
   if (cargando) { temporizador = setTimeout(actualizar, 1000); return; }
   cargando = true;
   const z = zonaVisible();
-  $("aviso-zoom").style.display = z.recortada ? "block" : "none";
-  $("aviso-zoom").textContent = `Vista muy amplia: se muestran los aviones a menos de ${Math.round(R_MAX * 1.852)} km del centro`;
+  avisoVista(z);
   try {
     const d = await pedirZona(z);
     ultimaZona = { lat:d.centro[0], lon:d.centro[1], r:d.r }; fuente = d.fuente; ultimaOk = Date.now(); errores = 0;
@@ -311,7 +311,18 @@ setInterval(pintaEstado, 1000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) actualizar(); });
 // al mover el mapa: solo se pide de nuevo si la vista se sale de la zona ya cargada
 let tMov = null;
+// aviso de vista recortada: solo unos segundos al pasar a vista amplia (se cierra tocándolo)
+function avisoVista(z = zonaVisible()) {
+  const e = $("aviso-zoom");
+  if (z.recortada && !vistaAmplia) {
+    e.textContent = `Vista amplia: aviones a menos de ${Math.round(R_MAX * 1.852)} km del centro`;
+    e.style.display = "block"; clearTimeout(e._t); e._t = setTimeout(() => e.style.display = "none", 5000);
+  }
+  if (!z.recortada) e.style.display = "none";
+  vistaAmplia = z.recortada;
+}
 mapa.on("moveend", () => {
+  avisoVista();
   pref.vista = { c:[mapa.getCenter().lat, mapa.getCenter().lng], z:mapa.getZoom() }; guardaPref();
   clearTimeout(tMov);
   tMov = setTimeout(() => {
@@ -611,6 +622,7 @@ $("b-yo").onclick = () => {
 // ======================= avisos =======================
 const avisados = new Map(); // hex -> instante del último aviso
 let tAvisoPropio = 0;
+$("aviso-zoom").onclick = () => $("aviso-zoom").style.display = "none";
 function toast(t, ms = 6000) { const e = $("toast"); e.textContent = t; e.style.display = "block"; clearTimeout(e._t); e._t = setTimeout(() => e.style.display = "none", ms); }
 $("a-on").checked = pref.avisos.on; $("a-radio").value = pref.avisos.radio; $("a-alt").value = pref.avisos.alt;
 $("b-avisos").classList.toggle("activo", pref.avisos.on);
